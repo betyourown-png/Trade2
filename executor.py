@@ -2,12 +2,12 @@ import time
 
     # executor.py - Executes trades & logs results
 
-    from config import STARTING_CAPITAL
+from config import STARTING_CAPITAL
 
-    def execute_trade(decision, coin_data):
+def execute_trade(decision, coin_data):
     if decision["action"] == "BUY":
         print(f"Executing BUY for {coin_data['symbol']}...")
         return True
-    return False
-while true:
+return False
+while True:
     time.sleep(60)
