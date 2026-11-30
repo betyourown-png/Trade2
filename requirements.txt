@@ -2,3 +2,4 @@ ccxt
 requests
 python-dotenv
 streamlit
+flask
