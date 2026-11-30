@@ -1,6 +1,14 @@
-import os
+ import os
 import time
 import requests
+
+for env_path in ["/etc/secrets/.env", ".env"]:
+    if os.path.exists(env_path):
+        with open(env_path) as f:
+            for line in f:
+                if "=" in line:
+                    k, v = line.strip().split("=", 1)
+                    os.environ[k] = v
 
 API_KEY = os.environ.get("ALPACA_API_KEY")
 SECRET_KEY = os.environ.get("ALPACA_SECRET_KEY")
