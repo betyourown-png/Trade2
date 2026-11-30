@@ -10,14 +10,10 @@ for env_path in ["/etc/secrets/.env", ".env"]:
                     k, v = line.strip().split("=", 1)
                     os.environ[k] = v
 
-API_KEY = os.environ.get("ALPACA_API_KEY")
-SECRET_KEY = os.environ.get("ALPACA_SECRET_KEY")
-API_KEY = os.environ.get("ALPACA_API_KEY")
-SECRET_KEY = os.environ.get("ALPACA_SECRET_KEY")
-print("API KEY START:", repr(API_KEY[:4]) if API_KEY else "MISSING", flush=True)
-print("API KEY LENGTH:", len(API_KEY) if API_KEY else 0, flush=True)
-print("SECRET LENGTH:", len(SECRET_KEY) if SECRET_KEY else 0, flush=True)
-BASE_URL = "https://paper-api.alpaca.markets"
+API_KEY = (os.environ.get("ALPACA_API_KEY") or "").strip()
+SECRET_KEY = (os.environ.get("ALPACA_SECRET_KEY") or "").strip()
+print("RAW KEY:", repr(API_KEY), flush=True)
+print("RAW SECRET:", repr(SECRET_KEY), flush=True)
 BASE_URL = "https://paper-api.alpaca.markets"
 DATA_URL = "https://data.alpaca.markets/v1beta3/crypto/us"
 
@@ -27,10 +23,10 @@ HEADERS = {
 }
 
 SYMBOLS = ["BTC/USD", "ETH/USD", "DOGE/USD", "SOL/USD", "SHIB/USD"]
-RISK_PCT = 0.025       # 2.5% per-trade risk limit
-JUMP_THRESHOLD = 0.05  # 5% jump in 15 minutes
-TAKE_PROFIT = 0.15     # 15% take-profit
-STOP_LOSS = 0.10       # 10% stop-loss
+RISK_PCT = 0.025        # 2.5% per-trade risk limit
+JUMP_THRESHOLD = 0.05   # 5% jump in 15 minutes
+TAKE_PROFIT = 0.15      # 15% take-profit
+STOP_LOSS = 0.10        # 10% stop-loss
 
 def get_account_cash():
     r = requests.get(f"{BASE_URL}/v2/account", headers=HEADERS, timeout=10)
@@ -50,33 +46,33 @@ def check_15m_jump(symbol):
     return pct_change, curr_close
 
 def place_buy_order(symbol, dollar_amount):
-    order = {
+    payload = {
         "symbol": symbol,
         "notional": round(dollar_amount, 2),
         "side": "buy",
         "type": "market",
         "time_in_force": "gtc",
     }
-    r = requests.post(f"{BASE_URL}/v2/orders", json=order, headers=HEADERS, timeout=10)
-    print(f"ORDER RESPONSE ({symbol}): {r.status_code} - {r.text}", flush=True)
+    r = requests.post(f"{BASE_URL}/v2/orders", headers=HEADERS, json=payload, timeout=10)
+    r.raise_for_status()
+    return r.json()
 
-if __name__ == "__main__":
+def run():
     print("Trade2 Worker Live - Connecting to Alpaca Paper...", flush=True)
-    if not API_KEY or not SECRET_KEY:
-        print("ERROR: Missing ALPACA_API_KEY or ALPACA_SECRET_KEY in Render Environment!", flush=True)
-
     while True:
         try:
             cash = get_account_cash()
-            print(f"--- Scan | Paper Cash: ${cash:.2f} ---", flush=True)
+            print(f"Account Cash: ${cash:.2f}", flush=True)
             for sym in SYMBOLS:
                 pct, price = check_15m_jump(sym)
-                print(f"{sym}: ${price:.6f} ({pct*100:+.2f}% / 15m)", flush=True)
-                if pct >= JUMP_THRESHOLD and cash > 5:
-                    trade_size = cash * RISK_PCT
-                    print(f"TRIGGER HIT on {sym}! Buying ${trade_size:.2f}...", flush=True)
-                    place_buy_order(sym, trade_size)
+                if pct >= JUMP_THRESHOLD:
+                    stake = cash * RISK_PCT
+                    if stake >= 1.0:
+                        print(f"JUMP DETECTED {sym}: +{pct*100:.2f}% @ ${price} | Buying ${stake:.2f}", flush=True)
+                        place_buy_order(sym, stake)
         except Exception as e:
             print(f"Loop Error: {e}", flush=True)
-
         time.sleep(60)
+
+if __name__ == "__main__":
+    run()
