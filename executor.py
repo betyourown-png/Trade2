@@ -1,78 +1,105 @@
-import os
 import time
 import requests
 
-for env_path in ["/etc/secrets/.env", ".env"]:
-    if os.path.exists(env_path):
-        with open(env_path) as f:
-            for line in f:
-                if "=" in line:
-                    k, v = line.strip().split("=", 1)
-                    os.environ[k] = v
+# --- STRATEGY CONFIGURATION ---
+STARTING_BALANCE = 100.00
+RISK_PER_TRADE = 0.025      # 2.5% position size
+JUMP_THRESHOLD = 0.05       # 5.0% 15-minute jump trigger
+TAKE_PROFIT = 0.15          # 15.0% profit target
+STOP_LOSS = 0.10            # 10.0% stop loss
+POLL_SECONDS = 60           # Check every 60 seconds
 
-API_KEY = (os.environ.get("ALPACA_API_KEY") or "").strip()
-SECRET_KEY = (os.environ.get("ALPACA_SECRET_KEY") or "").strip()
-print("RAW KEY:", repr(API_KEY), flush=True)
-print("RAW SECRET:", repr(SECRET_KEY), flush=True)
-BASE_URL = "https://paper-api.alpaca.markets"
-DATA_URL = "https://data.alpaca.markets/v1beta3/crypto/us"
-
-HEADERS = {
-    "APCA-API-KEY-ID": API_KEY,
-    "APCA-SECRET-KEY": SECRET_KEY,
+# Kraken public pairs mapped to clean display names
+PAIRS = {
+    "XXBTZUSD": "BTC/USD",
+    "XETHZUSD": "ETH/USD",
+    "XDGUSD":   "DOGE/USD",
+    "SOLUSD":   "SOL/USD",
+    "SHIBUSD":  "SHIB/USD",
 }
 
-SYMBOLS = ["BTC/USD", "ETH/USD", "DOGE/USD", "SOL/USD", "SHIB/USD"]
-RISK_PCT = 0.025        # 2.5% per-trade risk limit
-JUMP_THRESHOLD = 0.05   # 5% jump in 15 minutes
-TAKE_PROFIT = 0.15      # 15% take-profit
-STOP_LOSS = 0.10        # 10% stop-loss
+KRAKEN_OHLC_URL = "https://api.kraken.com/0/public/OHLC"
 
-def get_account_cash():
-    r = requests.get(f"{BASE_URL}/v2/account", headers=HEADERS, timeout=10)
-    r.raise_for_status()
-    return float(r.json()["cash"])
+cash = STARTING_BALANCE
+positions = {}  # {pair: {"entry": float, "qty": float, "usd": float}}
 
-def check_15m_jump(symbol):
-    params = {"symbols": symbol, "timeframe": "15Min", "limit": 2}
-    r = requests.get(f"{DATA_URL}/bars", headers=HEADERS, params=params, timeout=10)
-    r.raise_for_status()
-    bars = r.json().get("bars", {}).get(symbol, [])
-    if len(bars) < 2:
-        return 0.0, 0.0
-    prev_close = bars[-2]["c"]
-    curr_close = bars[-1]["c"]
-    pct_change = (curr_close - prev_close) / prev_close
-    return pct_change, curr_close
 
-def place_buy_order(symbol, dollar_amount):
-    payload = {
-        "symbol": symbol,
-        "notional": round(dollar_amount, 2),
-        "side": "buy",
-        "type": "market",
-        "time_in_force": "gtc",
-    }
-    r = requests.post(f"{BASE_URL}/v2/orders", headers=HEADERS, json=payload, timeout=10)
-    r.raise_for_status()
-    return r.json()
+def get_15m_candles(kraken_pair):
+    """Fetch the latest 15-minute candles from Kraken's keyless public API."""
+    resp = requests.get(
+        KRAKEN_OHLC_URL,
+        params={"pair": kraken_pair, "interval": 15},
+        timeout=10,
+    )
+    resp.raise_for_status()
+    payload = resp.json()
+    if payload.get("error"):
+        raise RuntimeError(f"Kraken API error: {payload['error']}")
+    result = payload["result"]
+    pair_key = next(k for k in result.keys() if k != "last")
+    return result[pair_key]
 
-def run():
-    print("Trade2 Worker Live - Connecting to Alpaca Paper...", flush=True)
+
+def run_bot():
+    global cash
+    print(f"Trade2.2 Paper Engine Live (Keyless Kraken Feed) | Bankroll: ${cash:.2f}", flush=True)
+
     while True:
         try:
-            cash = get_account_cash()
-            print(f"Account Cash: ${cash:.2f}", flush=True)
-            for sym in SYMBOLS:
-                pct, price = check_15m_jump(sym)
-                if pct >= JUMP_THRESHOLD:
-                    stake = cash * RISK_PCT
-                    if stake >= 1.0:
-                        print(f"JUMP DETECTED {sym}: +{pct*100:.2f}% @ ${price} | Buying ${stake:.2f}", flush=True)
-                        place_buy_order(sym, stake)
+            for kraken_pair, symbol in PAIRS.items():
+                candles = get_15m_candles(kraken_pair)
+                if len(candles) < 2:
+                    continue
+
+                # Each candle: [time, open, high, low, close, vwap, volume, count]
+                prev_close = float(candles[-2][4])
+                curr_price = float(candles[-1][4])
+                pct_change = (curr_price - prev_close) / prev_close
+
+                # 1. Manage open position (Take-Profit / Stop-Loss)
+                if symbol in positions:
+                    pos = positions[symbol]
+                    pnl_pct = (curr_price - pos["entry"]) / pos["entry"]
+
+                    if pnl_pct >= TAKE_PROFIT or pnl_pct <= -STOP_LOSS:
+                        exit_value = pos["qty"] * curr_price
+                        profit = exit_value - pos["usd"]
+                        cash += exit_value
+                        reason = "TAKE PROFIT" if pnl_pct >= TAKE_PROFIT else "STOP LOSS"
+                        print(
+                            f"[{reason}] Sold {symbol} @ ${curr_price:.6f} | "
+                            f"PnL: ${profit:+.2f} ({pnl_pct*100:+.2f}%) | Cash: ${cash:.2f}",
+                            flush=True,
+                        )
+                        del positions[symbol]
+
+                # 2. Check for 5% 15-minute jump entry
+                elif pct_change >= JUMP_THRESHOLD and cash >= 1.00:
+                    bet_size = cash * RISK_PER_TRADE
+                    if bet_size >= 0.50:
+                        qty = bet_size / curr_price
+                        cash -= bet_size
+                        positions[symbol] = {
+                            "entry": curr_price,
+                            "qty": qty,
+                            "usd": bet_size,
+                        }
+                        print(
+                            f"[BUY TRIGGER] {symbol} jumped {pct_change*100:.2f}% in 15m! "
+                            f"Bought ${bet_size:.2f} @ ${curr_price:.6f} | Cash left: ${cash:.2f}",
+                            flush=True,
+                        )
+
+            print(
+                f"Heartbeat OK | Cash: ${cash:.2f} | Open Positions: {len(positions)}",
+                flush=True,
+            )
+
         except Exception as e:
             print(f"Loop Error: {e}", flush=True)
-        time.sleep(60)
+
+        time.sleep(POLL_SECONDS)
+
 
 if __name__ == "__main__":
-    run()
+    run_bot()
