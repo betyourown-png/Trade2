@@ -12,6 +12,12 @@ for env_path in ["/etc/secrets/.env", ".env"]:
 
 API_KEY = os.environ.get("ALPACA_API_KEY")
 SECRET_KEY = os.environ.get("ALPACA_SECRET_KEY")
+API_KEY = os.environ.get("ALPACA_API_KEY")
+SECRET_KEY = os.environ.get("ALPACA_SECRET_KEY")
+print("API KEY START:", repr(API_KEY[:4]) if API_KEY else "MISSING", flush=True)
+print("API KEY LENGTH:", len(API_KEY) if API_KEY else 0, flush=True)
+print("SECRET LENGTH:", len(SECRET_KEY) if SECRET_KEY else 0, flush=True)
+BASE_URL = "https://paper-api.alpaca.markets"
 BASE_URL = "https://paper-api.alpaca.markets"
 DATA_URL = "https://data.alpaca.markets/v1beta3/crypto/us"
 
