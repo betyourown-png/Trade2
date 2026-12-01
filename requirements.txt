@@ -3,3 +3,5 @@ requests
 python-dotenv
 streamlit
 flask
+requests
+pandas
