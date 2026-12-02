@@ -237,7 +237,7 @@ HTML_PAGE = """<!DOCTYPE html>
 <body>
   <div class="topbar">
     <div>
-      <div class="brand">Postmans TERMINAL <span>● SCALPER +0.15%</span></div>
+      <div class="brand">TRADE2.2 TERMINAL <span>● SCALPER +0.15%</span></div>
       <div style="font-size:11px;color:var(--muted)" id="scanTime">Connecting to Kraken feed...</div>
     </div>
     <div class="metrics">
