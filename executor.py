@@ -14,19 +14,24 @@ COINS = {
     "SHIB/USD": {"pair": "SHIBUSD", "decimals": 8},
 }
 
-TRADE_SIZE = 20.00
-JUMP_TRIGGER = 0.0015  # +0.15% 15m move triggers buy
-TAKE_PROFIT = 0.015    # +1.5% take profit
-STOP_LOSS = 0.010      # -1.0% stop loss
+# HYPER-AGGRESSIVE 1M SCALPER SETTINGS
+ALLOCATION_PCT = 0.25    # Deploy 25% of available cash per entry
+MAX_STACK_PER_COIN = 2   # Allow pyramiding up to 2 entries per coin
+JUMP_TRIGGER = 0.0003    # +0.03% 1-minute move triggers immediate buy
+TAKE_PROFIT = 0.0025     # +0.25% rapid scalp take-profit
+STOP_LOSS = 0.0020       # -0.20% tight stop-loss
+TRAIL_DROP = 0.0012      # -0.12% trailing stop once in profit
+COOLDOWN_SEC = 15        # 15s cooldown per coin between stacked buys
 
 state = {
     "cash": 100.00,
-    "positions": {},
+    "positions": {},  # sym -> list of position dicts
     "trades": [],
     "markers": {sym: [] for sym in COINS},
     "scanner": {},
     "candles": {sym: [] for sym in COINS},
     "book": {sym: {"asks": [], "bids": []} for sym in COINS},
+    "last_buy_ts": {sym: 0.0 for sym in COINS},
     "last_scan": "Starting...",
 }
 lock = threading.Lock()
@@ -37,10 +42,10 @@ def scan_loop():
         for sym, cfg in COINS.items():
             pair = cfg["pair"]
             try:
-                # 1. Fetch 15m OHLC candles
+                # 1. Fetch 1-MINUTE OHLC candles for rapid scalping
                 ohlc_res = requests.get(
-                    f"https://api.kraken.com/0/public/OHLC?pair={pair}&interval=15",
-                    timeout=8,
+                    f"https://api.kraken.com/0/public/OHLC?pair={pair}&interval=1",
+                    timeout=6,
                 ).json().get("result", {})
                 raw_candles = next((v for v in ohlc_res.values() if isinstance(v, list)), [])
                 if len(raw_candles) >= 2:
@@ -52,7 +57,7 @@ def scan_loop():
                             "low": float(c[3]),
                             "close": float(c[4]),
                         }
-                        for c in raw_candles[-80:]
+                        for c in raw_candles[-90:]
                     ]
                     prev_close = formatted[-2]["close"]
                     price = formatted[-1]["close"]
@@ -64,7 +69,7 @@ def scan_loop():
                 # 2. Fetch live Level 2 order book depth
                 depth_res = requests.get(
                     f"https://api.kraken.com/0/public/Depth?pair={pair}&count=8",
-                    timeout=8,
+                    timeout=6,
                 ).json().get("result", {})
                 book_data = next((v for v in depth_res.values() if isinstance(v, dict)), {})
                 asks = [[float(a[0]), float(a[1])] for a in book_data.get("asks", [])[:7]]
@@ -74,66 +79,85 @@ def scan_loop():
                     state["candles"][sym] = formatted
                     state["book"][sym] = {"asks": list(reversed(asks)), "bids": bids}
 
-                    # Check exits
-                    if sym in state["positions"]:
-                        pos = state["positions"][sym]
+                    # 3. Manage open positions (TP, SL, and Trailing Stop)
+                    open_list = state["positions"].get(sym, [])
+                    remaining = []
+                    for pos in open_list:
+                        if price > pos["peak"]:
+                            pos["peak"] = price
                         pnl_pct = (price - pos["entry"]) / pos["entry"]
-                        if pnl_pct >= TAKE_PROFIT or pnl_pct <= -STOP_LOSS:
+                        drop_from_peak = (pos["peak"] - price) / pos["peak"]
+
+                        hit_tp = pnl_pct >= TAKE_PROFIT
+                        hit_sl = pnl_pct <= -STOP_LOSS
+                        hit_trail = pnl_pct > 0.0008 and drop_from_peak >= TRAIL_DROP
+
+                        if hit_tp or hit_sl or hit_trail:
                             proceeds = pos["qty"] * price
                             pnl_usd = proceeds - pos["cost"]
                             state["cash"] += proceeds
-                            is_tp = pnl_pct >= TAKE_PROFIT
-                            label = "TP +1.5%" if is_tp else "SL -1.0%"
+                            reason = "TP +0.25%" if hit_tp else ("TRAIL" if hit_trail else "SL -0.20%")
                             state["trades"].insert(0, {
                                 "time": time.strftime("%I:%M:%S %p"),
-                                "side": f"SELL ({label})",
+                                "side": f"SELL ({reason})",
                                 "coin": sym,
                                 "price": price,
                                 "pnl": pnl_usd,
+                                "cost": pos["cost"],
                             })
                             state["markers"][sym].append({
                                 "time": candle_time,
                                 "position": "aboveBar",
-                                "color": "#00ff88" if is_tp else "#ff4d6d",
+                                "color": "#00ff88" if pnl_usd >= 0 else "#ff4d6d",
                                 "shape": "arrowDown",
-                                "text": label,
+                                "text": reason,
                             })
-                            del state["positions"][sym]
+                        else:
+                            remaining.append(pos)
+                    state["positions"][sym] = remaining
 
-                    # Aggressive +0.15% entry
-                    elif jump_pct >= JUMP_TRIGGER and state["cash"] >= TRADE_SIZE:
-                        qty = TRADE_SIZE / price
-                        state["cash"] -= TRADE_SIZE
-                        state["positions"][sym] = {
+                    # 4. Aggressive entry + pyramiding
+                    now = time.time()
+                    can_stack = len(remaining) < MAX_STACK_PER_COIN
+                    cooldown_ok = (now - state["last_buy_ts"][sym]) >= COOLDOWN_SEC
+                    if jump_pct >= JUMP_TRIGGER and can_stack and cooldown_ok and state["cash"] >= 5.00:
+                        bet = round(max(5.00, state["cash"] * ALLOCATION_PCT), 2)
+                        bet = min(bet, state["cash"])
+                        qty = bet / price
+                        state["cash"] -= bet
+                        state["last_buy_ts"][sym] = now
+                        state["positions"][sym].append({
                             "qty": qty,
                             "entry": price,
-                            "cost": TRADE_SIZE,
-                        }
+                            "peak": price,
+                            "cost": bet,
+                        })
                         state["trades"].insert(0, {
                             "time": time.strftime("%I:%M:%S %p"),
-                            "side": "BUY (+0.15%)",
+                            "side": f"BUY #{len(state['positions'][sym])}",
                             "coin": sym,
                             "price": price,
                             "pnl": 0.0,
+                            "cost": bet,
                         })
                         state["markers"][sym].append({
                             "time": candle_time,
                             "position": "belowBar",
                             "color": "#00e5ff",
                             "shape": "arrowUp",
-                            "text": "BUY $20",
+                            "text": f"BUY ${bet:.0f}",
                         })
 
                     state["scanner"][sym] = {
                         "price": price,
                         "jump_pct": jump_pct * 100,
-                        "in_trade": sym in state["positions"],
+                        "stack": len(state["positions"][sym]),
                         "decimals": cfg["decimals"],
                     }
                     state["last_scan"] = time.strftime("%I:%M:%S %p")
             except Exception:
                 pass
-        time.sleep(10)
+        time.sleep(4)
 
 
 @app.route("/api/state")
@@ -142,28 +166,28 @@ def api_state():
     if sym not in COINS:
         sym = "BTC/USD"
     with lock:
-        open_val = sum(
-            pos["qty"] * state["scanner"].get(s, {}).get("price", pos["entry"])
-            for s, pos in state["positions"].items()
-        )
-        total_equity = state["cash"] + open_val
+        open_val = 0.0
         positions_list = []
-        for s, pos in state["positions"].items():
-            cur = state["scanner"].get(s, {}).get("price", pos["entry"])
-            positions_list.append({
-                "coin": s,
-                "entry": pos["entry"],
-                "current": cur,
-                "pnl": (cur - pos["entry"]) * pos["qty"],
-                "decimals": COINS[s]["decimals"],
-            })
+        for s, pos_group in state["positions"].items():
+            cur = state["scanner"].get(s, {}).get("price")
+            for idx, pos in enumerate(pos_group, start=1):
+                c_price = cur if cur is not None else pos["entry"]
+                open_val += pos["qty"] * c_price
+                positions_list.append({
+                    "coin": f"{s} #{idx}",
+                    "entry": pos["entry"],
+                    "current": c_price,
+                    "pnl": (c_price - pos["entry"]) * pos["qty"],
+                    "decimals": COINS[s]["decimals"],
+                })
+        total_equity = state["cash"] + open_val
         return jsonify({
             "cash": state["cash"],
             "equity": total_equity,
             "last_scan": state["last_scan"],
             "scanner": state["scanner"],
             "positions": positions_list,
-            "trades": state["trades"][:25],
+            "trades": state["trades"][:30],
             "candles": state["candles"].get(sym, []),
             "markers": state["markers"].get(sym, []),
             "book": state["book"].get(sym, {"asks": [], "bids": []}),
@@ -176,7 +200,7 @@ HTML_PAGE = """<!DOCTYPE html>
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>Trade2 Pro Terminal</title>
+<title>Trade2 Turbo Scalper</title>
 <script src="https://unpkg.com/lightweight-charts@5.0.0/dist/lightweight-charts.standalone.production.js"></script>
 <style>
   :root {
@@ -219,7 +243,7 @@ HTML_PAGE = """<!DOCTYPE html>
   #chart { width: 100%; height: 320px; }
   .dom-row {
     display: flex; justify-content: space-between; font-size: 12px; padding: 3px 6px;
-    border-radius: 3px; margin-bottom: 2px; position: relative;
+    border-radius: 3px; margin-bottom: 2px;
   }
   .ask { color: var(--red); background: rgba(255,77,109,0.08); }
   .bid { color: var(--green); background: rgba(0,255,136,0.08); }
@@ -237,8 +261,8 @@ HTML_PAGE = """<!DOCTYPE html>
 <body>
   <div class="topbar">
     <div>
-      <div class="brand">TRADE2.2 TERMINAL <span>● SCALPER +0.15%</span></div>
-      <div style="font-size:11px;color:var(--muted)" id="scanTime">Connecting to Kraken feed...</div>
+      <div class="brand">TRADE2.2 TURBO <span>● 1M SCALPER +0.03%</span></div>
+      <div style="font-size:11px;color:var(--muted)" id="scanTime">Connecting to Kraken 1m feed...</div>
     </div>
     <div class="metrics">
       <div><div class="metric-label">Total Equity</div><div class="metric-val pos" id="equity">$100.00</div></div>
@@ -252,8 +276,8 @@ HTML_PAGE = """<!DOCTYPE html>
   <div class="grid">
     <div class="panel">
       <div class="panel-title">
-        <span id="chartHeader">BTC/USD • 15M CANDLESTICKS & EXECUTIONS</span>
-        <span class="badge-live">TP +1.5% / SL -1.0%</span>
+        <span id="chartHeader">BTC/USD • 1M CANDLESTICKS & FILLS</span>
+        <span class="badge-live">TP +0.25% / TRAIL -0.12% / SL -0.20%</span>
       </div>
       <div id="chart"></div>
     </div>
@@ -265,14 +289,14 @@ HTML_PAGE = """<!DOCTYPE html>
 
   <div class="bottom-grid">
     <div class="panel">
-      <div class="panel-title"><span>OPEN POSITIONS ($20/TRADE)</span></div>
+      <div class="panel-title"><span>OPEN STACKED POSITIONS (25% EQUITY)</span></div>
       <table>
         <thead><tr><th>COIN</th><th>ENTRY</th><th>LIVE</th><th>UNREALIZED</th></tr></thead>
-        <tbody id="posBody"><tr><td colspan="4" style="color:var(--muted)">Scanning for +0.15% move...</td></tr></tbody>
+        <tbody id="posBody"><tr><td colspan="4" style="color:var(--muted)">Hunting +0.03% 1m ticks...</td></tr></tbody>
       </table>
     </div>
     <div class="panel">
-      <div class="panel-title"><span>EXECUTION LOG</span></div>
+      <div class="panel-title"><span>RAPID EXECUTION LOG</span></div>
       <table>
         <thead><tr><th>TIME</th><th>SIDE</th><th>COIN</th><th>PRICE</th><th>P&L</th></tr></thead>
         <tbody id="logBody"><tr><td colspan="5" style="color:var(--muted)">No fills yet...</td></tr></tbody>
@@ -304,7 +328,7 @@ HTML_PAGE = """<!DOCTYPE html>
       const res = await fetch(`/api/state?coin=${encodeURIComponent(selectedCoin)}`);
       const data = await res.json();
 
-      document.getElementById("scanTime").textContent = `Last Kraken scan: ${data.last_scan} • Auto-refresh 5s`;
+      document.getElementById("scanTime").textContent = `Last 1m scan: ${data.last_scan} • Auto-refresh 3s`;
       document.getElementById("equity").textContent = `$${data.equity.toFixed(2)}`;
       document.getElementById("cash").textContent = `$${data.cash.toFixed(2)}`;
       const net = data.equity - 100;
@@ -312,20 +336,19 @@ HTML_PAGE = """<!DOCTYPE html>
       netEl.textContent = `${net >= 0 ? "+" : ""}$${net.toFixed(2)}`;
       netEl.className = `metric-val ${net >= 0 ? "pos" : "neg"}`;
 
-      // Render coin tabs
       const tabsEl = document.getElementById("coinTabs");
       tabsEl.innerHTML = "";
       Object.entries(data.scanner).forEach(([sym, info]) => {
         const btn = document.createElement("button");
         btn.className = `tab ${sym === selectedCoin ? "active" : ""}`;
         const sign = info.jump_pct >= 0 ? "+" : "";
-        btn.textContent = `${sym} (${sign}${info.jump_pct.toFixed(2)}%) ${info.in_trade ? "●" : ""}`;
+        const dots = "●".repeat(info.stack || 0);
+        btn.textContent = `${sym} (${sign}${info.jump_pct.toFixed(2)}%) ${dots}`;
         btn.onclick = () => { selectedCoin = sym; refresh(); };
         tabsEl.appendChild(btn);
       });
 
-      // Update chart
-      document.getElementById("chartHeader").textContent = `${selectedCoin} • 15M CANDLESTICKS & EXECUTIONS`;
+      document.getElementById("chartHeader").textContent = `${selectedCoin} • 1M CANDLESTICKS & FILLS`;
       if (data.candles && data.candles.length) {
         candleSeries.setData(data.candles);
         if (typeof candleSeries.setMarkers === "function") {
@@ -333,7 +356,6 @@ HTML_PAGE = """<!DOCTYPE html>
         }
       }
 
-      // Render Order Book Ladder
       const domEl = document.getElementById("domContainer");
       const dec = data.decimals || 2;
       let domHtml = "";
@@ -347,7 +369,6 @@ HTML_PAGE = """<!DOCTYPE html>
       });
       domEl.innerHTML = domHtml;
 
-      // Open Positions
       const posBody = document.getElementById("posBody");
       if (data.positions.length) {
         posBody.innerHTML = data.positions.map(p => `
@@ -359,10 +380,9 @@ HTML_PAGE = """<!DOCTYPE html>
           </tr>
         `).join("");
       } else {
-        posBody.innerHTML = `<tr><td colspan="4" style="color:var(--muted)">Scanning for +0.15% move...</td></tr>`;
+        posBody.innerHTML = `<tr><td colspan="4" style="color:var(--muted)">Hunting +0.03% 1m ticks...</td></tr>`;
       }
 
-      // Execution Log
       const logBody = document.getElementById("logBody");
       if (data.trades.length) {
         logBody.innerHTML = data.trades.map(t => `
@@ -371,7 +391,7 @@ HTML_PAGE = """<!DOCTYPE html>
             <td class="${t.side.startsWith("BUY") ? "pos" : ""}">${t.side}</td>
             <td>${t.coin}</td>
             <td>$${t.price}</td>
-            <td class="${t.pnl >= 0 ? "pos" : "neg"}">${t.side.startsWith("BUY") ? "-$20.00" : (t.pnl >= 0 ? "+" : "") + "$" + t.pnl.toFixed(2)}</td>
+            <td class="${t.pnl >= 0 ? "pos" : "neg"}">${t.side.startsWith("BUY") ? "-$" + t.cost.toFixed(2) : (t.pnl >= 0 ? "+" : "") + "$" + t.pnl.toFixed(2)}</td>
           </tr>
         `).join("");
       }
@@ -379,7 +399,7 @@ HTML_PAGE = """<!DOCTYPE html>
   }
 
   refresh();
-  setInterval(refresh, 5000);
+  setInterval(refresh, 3000);
 </script>
 </body>
 </html>
