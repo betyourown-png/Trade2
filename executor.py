@@ -265,8 +265,8 @@ HTML_PAGE = """<!DOCTYPE html>
       <div style="font-size:11px;color:var(--muted)" id="scanTime">Connecting to Kraken 1m feed...</div>
     </div>
     <div class="metrics">
-      <div><div class="metric-label">Total Equity</div><div class="metric-val pos" id="equity">$100.00</div></div>
-      <div><div class="metric-label">Paper Cash</div><div class="metric-val" id="cash">$100.00</div></div>
+      <div><div class="metric-label">Total Equity</div><div class="metric-val pos" id="equity">$1000.00</div></div>
+      <div><div class="metric-label">Paper Cash</div><div class="metric-val" id="cash">$1000.00</div></div>
       <div><div class="metric-label">Net P&L</div><div class="metric-val" id="netPnl">+$0.00</div></div>
     </div>
   </div>
