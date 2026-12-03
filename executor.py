@@ -14,15 +14,16 @@ COINS = {
     "SHIB/USD": {"pair": "SHIBUSD", "decimals": 8},
 }
 
-# HYPER-AGGRESSIVE 1M SCALPER SETTINGS
+# HYPER-AGGRESSIVE 1M SCALPER SETTINGS (WIDE SWING EXITS)
 STARTING_CASH = 1000.00
 ALLOCATION_PCT = 0.25    # Deploy 25% of available cash per entry
 MAX_STACK_PER_COIN = 2   # Allow pyramiding up to 2 entries per coin
 JUMP_TRIGGER = 0.0003    # +0.03% 1-minute move triggers immediate buy
-TAKE_PROFIT = 0.0025     # +0.25% rapid scalp take-profit
-STOP_LOSS = 0.0020       # -0.20% tight stop-loss
-TRAIL_DROP = 0.0012      # -0.12% trailing stop once in profit
-COOLDOWN_SEC = 15        # 15s cooldown per coin between stacked buys
+TAKE_PROFIT = 0.0125     # +1.25% momentum target
+STOP_LOSS = 0.0150       # -1.50% room to breathe through noise
+TRAIL_ARM = 0.0060       # Arm trailing stop once position hits +0.60%
+TRAIL_DROP = 0.0050      # -0.50% pullback from peak triggers trailing exit
+COOLDOWN_SEC = 20        # 20s cooldown per coin between stacked buys
 
 state = {
     "cash": STARTING_CASH,
@@ -91,13 +92,13 @@ def scan_loop():
 
                         hit_tp = pnl_pct >= TAKE_PROFIT
                         hit_sl = pnl_pct <= -STOP_LOSS
-                        hit_trail = pnl_pct > 0.0008 and drop_from_peak >= TRAIL_DROP
+                        hit_trail = pnl_pct >= TRAIL_ARM and drop_from_peak >= TRAIL_DROP
 
                         if hit_tp or hit_sl or hit_trail:
                             proceeds = pos["qty"] * price
                             pnl_usd = proceeds - pos["cost"]
                             state["cash"] += proceeds
-                            reason = "TP +0.25%" if hit_tp else ("TRAIL" if hit_trail else "SL -0.20%")
+                            reason = "TP +1.25%" if hit_tp else ("TRAIL" if hit_trail else "SL -1.50%")
                             state["trades"].insert(0, {
                                 "time": time.strftime("%I:%M:%S %p"),
                                 "side": f"SELL ({reason})",
@@ -121,8 +122,8 @@ def scan_loop():
                     now = time.time()
                     can_stack = len(remaining) < MAX_STACK_PER_COIN
                     cooldown_ok = (now - state["last_buy_ts"][sym]) >= COOLDOWN_SEC
-                    if jump_pct >= JUMP_TRIGGER and can_stack and cooldown_ok and state["cash"] >= 5.00:
-                        bet = round(max(5.00, state["cash"] * ALLOCATION_PCT), 2)
+                    if jump_pct >= JUMP_TRIGGER and can_stack and cooldown_ok and state["cash"] >= 10.00:
+                        bet = round(max(10.00, state["cash"] * ALLOCATION_PCT), 2)
                         bet = min(bet, state["cash"])
                         qty = bet / price
                         state["cash"] -= bet
@@ -280,7 +281,7 @@ HTML_PAGE = """<!DOCTYPE html>
     <div class="panel">
       <div class="panel-title">
         <span id="chartHeader">BTC/USD • 1M CANDLESTICKS & FILLS</span>
-        <span class="badge-live">TP +0.25% / TRAIL -0.12% / SL -0.20%</span>
+        <span class="badge-live">TP +1.25% / TRAIL -0.50% / SL -1.50%</span>
       </div>
       <div id="chart"></div>
     </div>
