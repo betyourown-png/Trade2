@@ -1,4 +1,4 @@
-import os
+ import os
 import time
 import threading
 import requests
@@ -15,6 +15,7 @@ COINS = {
 }
 
 # HYPER-AGGRESSIVE 1M SCALPER SETTINGS
+STARTING_CASH = 1000.00
 ALLOCATION_PCT = 0.25    # Deploy 25% of available cash per entry
 MAX_STACK_PER_COIN = 2   # Allow pyramiding up to 2 entries per coin
 JUMP_TRIGGER = 0.0003    # +0.03% 1-minute move triggers immediate buy
@@ -24,7 +25,7 @@ TRAIL_DROP = 0.0012      # -0.12% trailing stop once in profit
 COOLDOWN_SEC = 15        # 15s cooldown per coin between stacked buys
 
 state = {
-    "cash": 1000.00,
+    "cash": STARTING_CASH,
     "positions": {},  # sym -> list of position dicts
     "trades": [],
     "markers": {sym: [] for sym in COINS},
@@ -184,6 +185,7 @@ def api_state():
         return jsonify({
             "cash": state["cash"],
             "equity": total_equity,
+            "starting_cash": STARTING_CASH,
             "last_scan": state["last_scan"],
             "scanner": state["scanner"],
             "positions": positions_list,
@@ -255,13 +257,14 @@ HTML_PAGE = """<!DOCTYPE html>
   td { padding: 6px 0; border-bottom: 1px solid rgba(30,39,54,0.6); }
   .pos { color: var(--green); }
   .neg { color: var(--red); }
+  .neutral { color: var(--cyan); }
   .badge-live { color: var(--green); font-size: 11px; }
 </style>
 </head>
 <body>
   <div class="topbar">
     <div>
-      <div class="brand">Postmans Pumpfun Scalper <span>● 1M SCALPER +0.03%</span></div>
+      <div class="brand">TRADE2.2 TURBO <span>● 1M SCALPER +0.03%</span></div>
       <div style="font-size:11px;color:var(--muted)" id="scanTime">Connecting to Kraken 1m feed...</div>
     </div>
     <div class="metrics">
@@ -331,7 +334,8 @@ HTML_PAGE = """<!DOCTYPE html>
       document.getElementById("scanTime").textContent = `Last 1m scan: ${data.last_scan} • Auto-refresh 3s`;
       document.getElementById("equity").textContent = `$${data.equity.toFixed(2)}`;
       document.getElementById("cash").textContent = `$${data.cash.toFixed(2)}`;
-      const net = data.equity - 100;
+      const baseCash = data.starting_cash || 1000;
+      const net = data.equity - baseCash;
       const netEl = document.getElementById("netPnl");
       netEl.textContent = `${net >= 0 ? "+" : ""}$${net.toFixed(2)}`;
       netEl.className = `metric-val ${net >= 0 ? "pos" : "neg"}`;
@@ -385,15 +389,20 @@ HTML_PAGE = """<!DOCTYPE html>
 
       const logBody = document.getElementById("logBody");
       if (data.trades.length) {
-        logBody.innerHTML = data.trades.map(t => `
-          <tr>
-            <td>${t.time}</td>
-            <td class="${t.side.startsWith("BUY") ? "pos" : ""}">${t.side}</td>
-            <td>${t.coin}</td>
-            <td>$${t.price}</td>
-            <td class="${t.pnl >= 0 ? "pos" : "neg"}">${t.side.startsWith("BUY") ? "-$" + t.cost.toFixed(2) : (t.pnl >= 0 ? "+" : "") + "$" + t.pnl.toFixed(2)}</td>
-          </tr>
-        `).join("");
+        logBody.innerHTML = data.trades.map(t => {
+          const isBuy = t.side.startsWith("BUY");
+          const cls = isBuy ? "neutral" : (t.pnl >= 0 ? "pos" : "neg");
+          const val = isBuy ? `OPEN ($${t.cost.toFixed(0)})` : `${t.pnl >= 0 ? "+" : ""}$${t.pnl.toFixed(2)}`;
+          return `
+            <tr>
+              <td>${t.time}</td>
+              <td class="${isBuy ? "pos" : ""}">${t.side}</td>
+              <td>${t.coin}</td>
+              <td>$${t.price}</td>
+              <td class="${cls}">${val}</td>
+            </tr>
+          `;
+        }).join("");
       }
     } catch (e) {}
   }
