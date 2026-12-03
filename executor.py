@@ -261,7 +261,7 @@ HTML_PAGE = """<!DOCTYPE html>
 <body>
   <div class="topbar">
     <div>
-      <div class="brand">TRADE2.2 TURBO <span>● 1M SCALPER +0.03%</span></div>
+      <div class="brand">Postmans Pumpfun Scalper <span>● 1M SCALPER +0.03%</span></div>
       <div style="font-size:11px;color:var(--muted)" id="scanTime">Connecting to Kraken 1m feed...</div>
     </div>
     <div class="metrics">
