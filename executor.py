@@ -24,7 +24,7 @@ TRAIL_DROP = 0.0012      # -0.12% trailing stop once in profit
 COOLDOWN_SEC = 15        # 15s cooldown per coin between stacked buys
 
 state = {
-    "cash": 100.00,
+    "cash": 1000.00,
     "positions": {},  # sym -> list of position dicts
     "trades": [],
     "markers": {sym: [] for sym in COINS},
