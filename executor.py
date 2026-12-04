@@ -1,4 +1,5 @@
 import os
+import json
 import time
 import threading
 import requests
@@ -14,7 +15,7 @@ COINS = {
     "SHIB/USD": {"pair": "SHIBUSD", "decimals": 8},
 }
 
-# HYPER-AGGRESSIVE 1M SCALPER SETTINGS (WIDE SWING EXITS)
+# HYPER-AGGRESSIVE 1M SCALPER SETTINGS (WIDE SWING EXITS + DISK PERSISTENCE)
 STARTING_CASH = 1000.00
 ALLOCATION_PCT = 0.25    # Deploy 25% of available cash per entry
 MAX_STACK_PER_COIN = 2   # Allow pyramiding up to 2 entries per coin
@@ -24,18 +25,47 @@ STOP_LOSS = 0.0150       # -1.50% room to breathe through noise
 TRAIL_ARM = 0.0060       # Arm trailing stop once position hits +0.60%
 TRAIL_DROP = 0.0050      # -0.50% pullback from peak triggers trailing exit
 COOLDOWN_SEC = 20        # 20s cooldown per coin between stacked buys
+STATE_FILE = "trade2_state.json"
 
-state = {
-    "cash": STARTING_CASH,
-    "positions": {},  # sym -> list of position dicts
-    "trades": [],
-    "markers": {sym: [] for sym in COINS},
-    "scanner": {},
-    "candles": {sym: [] for sym in COINS},
-    "book": {sym: {"asks": [], "bids": []} for sym in COINS},
-    "last_buy_ts": {sym: 0.0 for sym in COINS},
-    "last_scan": "Starting...",
-}
+
+def load_saved_state():
+    default = {
+        "cash": STARTING_CASH,
+        "positions": {},
+        "trades": [],
+        "markers": {sym: [] for sym in COINS},
+        "scanner": {},
+        "candles": {sym: [] for sym in COINS},
+        "book": {sym: {"asks": [], "bids": []} for sym in COINS},
+        "last_buy_ts": {sym: 0.0 for sym in COINS},
+        "last_scan": "Starting...",
+    }
+    if os.path.exists(STATE_FILE):
+        try:
+            with open(STATE_FILE, "r") as f:
+                saved = json.load(f)
+            default["cash"] = float(saved.get("cash", STARTING_CASH))
+            default["positions"] = saved.get("positions", {})
+            default["trades"] = saved.get("trades", [])[:30]
+        except Exception:
+            pass
+    return default
+
+
+def save_state():
+    try:
+        snapshot = {
+            "cash": state["cash"],
+            "positions": state["positions"],
+            "trades": state["trades"][:30],
+        }
+        with open(STATE_FILE, "w") as f:
+            json.dump(snapshot, f)
+    except Exception:
+        pass
+
+
+state = load_saved_state()
 lock = threading.Lock()
 
 
@@ -77,6 +107,7 @@ def scan_loop():
                 asks = [[float(a[0]), float(a[1])] for a in book_data.get("asks", [])[:7]]
                 bids = [[float(b[0]), float(b[1])] for b in book_data.get("bids", [])[:7]]
 
+                changed = False
                 with lock:
                     state["candles"][sym] = formatted
                     state["book"][sym] = {"asks": list(reversed(asks)), "bids": bids}
@@ -98,6 +129,7 @@ def scan_loop():
                             proceeds = pos["qty"] * price
                             pnl_usd = proceeds - pos["cost"]
                             state["cash"] += proceeds
+                            changed = True
                             reason = "TP +1.25%" if hit_tp else ("TRAIL" if hit_trail else "SL -1.50%")
                             state["trades"].insert(0, {
                                 "time": time.strftime("%I:%M:%S %p"),
@@ -128,12 +160,13 @@ def scan_loop():
                         qty = bet / price
                         state["cash"] -= bet
                         state["last_buy_ts"][sym] = now
-                        state["positions"][sym].append({
+                        state["positions"].setdefault(sym, []).append({
                             "qty": qty,
                             "entry": price,
                             "peak": price,
                             "cost": bet,
                         })
+                        changed = True
                         state["trades"].insert(0, {
                             "time": time.strftime("%I:%M:%S %p"),
                             "side": f"BUY #{len(state['positions'][sym])}",
@@ -153,10 +186,12 @@ def scan_loop():
                     state["scanner"][sym] = {
                         "price": price,
                         "jump_pct": jump_pct * 100,
-                        "stack": len(state["positions"][sym]),
+                        "stack": len(state["positions"].get(sym, [])),
                         "decimals": cfg["decimals"],
                     }
                     state["last_scan"] = time.strftime("%I:%M:%S %p")
+                    if changed:
+                        save_state()
             except Exception:
                 pass
         time.sleep(4)
@@ -196,6 +231,16 @@ def api_state():
             "book": state["book"].get(sym, {"asks": [], "bids": []}),
             "decimals": COINS[sym]["decimals"],
         })
+
+
+@app.route("/api/reset")
+def api_reset():
+    with lock:
+        state["cash"] = STARTING_CASH
+        state["positions"] = {}
+        state["trades"] = []
+        save_state()
+    return jsonify({"status": "reset", "cash": STARTING_CASH})
 
 
 HTML_PAGE = """<!DOCTYPE html>
